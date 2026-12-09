@@ -48,6 +48,25 @@ public struct VideoFrameCandidate: Equatable, Sendable {
     }
 }
 
+/// Anonymous numeric evidence of one action (for example a golf stroke) whose context must be kept whole.
+/// `isLoud`/`isSharpTransient` come from the adapter's own audio evidence; quiet or non-click sound may
+/// precede a silent real stroke, so only loud AND sharp evidence gets the shorter follow window.
+public struct VideoProtectedAction: Equatable, Sendable {
+    public let timeSeconds: Double
+    public let isLoud: Bool
+    public let isSharpTransient: Bool
+
+    public init(
+        timeSeconds: Double,
+        isLoud: Bool,
+        isSharpTransient: Bool
+    ) {
+        self.timeSeconds = timeSeconds
+        self.isLoud = isLoud
+        self.isSharpTransient = isSharpTransient
+    }
+}
+
 /// Deterministic configuration parameters for highlight frame and segment selection.
 public struct VideoHighlightConfiguration: Equatable, Sendable {
     public let frameCount: Int
@@ -92,15 +111,19 @@ public struct VideoHighlightSegment: Equatable, Sendable {
     public let startSeconds: Double
     public let endSeconds: Double
     public let anchorIndices: [Int]
+    /// Input positions of protected actions kept whole by this segment; empty for ordinary segments.
+    public let protectedActionIndices: [Int]
 
     public init(
         startSeconds: Double,
         endSeconds: Double,
-        anchorIndices: [Int]
+        anchorIndices: [Int],
+        protectedActionIndices: [Int] = []
     ) {
         self.startSeconds = startSeconds
         self.endSeconds = endSeconds
         self.anchorIndices = anchorIndices
+        self.protectedActionIndices = protectedActionIndices
     }
 }
 
@@ -123,6 +146,8 @@ public struct VideoHighlightResult: Equatable, Sendable {
     /// Whether importance scores were used across all eligible candidates.
     /// Missing any eligible importance uses quality-only uniformly, setting this to false.
     public let usedImportanceScores: Bool
+    /// Input positions of protected actions ignored because their time was non-finite or outside the video.
+    public let invalidProtectedActionIndices: [Int]
 
     public init(
         selectedFrameIndices: [Int],
@@ -132,7 +157,8 @@ public struct VideoHighlightResult: Equatable, Sendable {
         rejectionReasonsByIndex: [Int: VideoFrameRejectionReason],
         omittedSegmentFrameIndices: [Int],
         configurationErrors: [VideoHighlightConfigurationError],
-        usedImportanceScores: Bool = false
+        usedImportanceScores: Bool = false,
+        invalidProtectedActionIndices: [Int] = []
     ) {
         self.selectedFrameIndices = selectedFrameIndices
         self.selectionOrderIndices = selectionOrderIndices
@@ -142,6 +168,7 @@ public struct VideoHighlightResult: Equatable, Sendable {
         self.omittedSegmentFrameIndices = omittedSegmentFrameIndices
         self.configurationErrors = configurationErrors
         self.usedImportanceScores = usedImportanceScores
+        self.invalidProtectedActionIndices = invalidProtectedActionIndices
     }
 }
 
@@ -162,13 +189,20 @@ private struct PairKey: Hashable {
 
 /// Deterministic, framework-free video highlight selector.
 public enum VideoHighlightSelector {
+    /// Protected action window constants. Evidence-based editing policy, not a detection accuracy guarantee.
+    public static let protectedLeadSeconds = 2.5
+    public static let protectedConfirmedFollowSeconds = 3.5
+    public static let protectedUncertainFollowSeconds = 6.0
+    public static let protectedMergeGapSeconds = 2.0
+    public static let protectedMaxMergedDurationSeconds = 18.0
 
     public static func select(
         candidates: [VideoFrameCandidate],
         distances: [ImagePairDistance],
         durationSeconds: Double,
         configuration: VideoHighlightConfiguration,
-        shotBoundarySeconds: [Double] = []
+        shotBoundarySeconds: [Double] = [],
+        protectedActions: [VideoProtectedAction] = []
     ) -> VideoHighlightResult {
         // Step 1: Validate configuration and duration.
         var configErrors: [VideoHighlightConfigurationError] = []
@@ -395,6 +429,55 @@ public enum VideoHighlightSelector {
             return (shotStart, shotEnd)
         }
 
+        struct TempSegment {
+            var start: Double
+            var end: Double
+            var anchorIndices: [Int]
+            var protectedActionIndices: [Int] = []
+        }
+
+        // Protected action windows are kept whole: outside frameCount, near-duplicate and budget trimming.
+        var invalidProtectedActionIndices: [Int] = []
+        var protectedWindows: [(index: Int, time: Double, start: Double, end: Double)] = []
+        for (i, action) in protectedActions.enumerated() {
+            let t = action.timeSeconds
+            guard t.isFinite && t >= 0 && t <= durationSeconds else {
+                invalidProtectedActionIndices.append(i)
+                continue
+            }
+            let (shotStart, shotEnd) = findShotInterval(for: t)
+            let follow = action.isLoud && action.isSharpTransient
+                ? protectedConfirmedFollowSeconds
+                : protectedUncertainFollowSeconds
+            protectedWindows.append((i, t, max(shotStart, t - protectedLeadSeconds), min(shotEnd, t + follow)))
+        }
+        protectedWindows.sort { $0.time != $1.time ? $0.time < $1.time : $0.index < $1.index }
+
+        var protectedSegments: [TempSegment] = []
+        for w in protectedWindows {
+            if let last = protectedSegments.last,
+               findShotInterval(for: last.start) == findShotInterval(for: w.time),
+               w.start <= last.end + protectedMergeGapSeconds,
+               max(last.end, w.end) - last.start <= protectedMaxMergedDurationSeconds {
+                protectedSegments[protectedSegments.count - 1].end = max(last.end, w.end)
+                protectedSegments[protectedSegments.count - 1].protectedActionIndices.append(w.index)
+            } else {
+                // Merge cap reached: continue right after the previous window instead of overlapping it.
+                let start = max(w.start, protectedSegments.last?.end ?? w.start)
+                protectedSegments.append(TempSegment(start: start, end: w.end, anchorIndices: [], protectedActionIndices: [w.index]))
+            }
+        }
+
+        // Selected anchors inside a protected segment are exported by it rather than by their own context.
+        var absorbedAnchorIndices = Set<Int>()
+        for idx in selectedFrameIndices {
+            let t = candidateMap[idx]!.timeSeconds
+            if let p = protectedSegments.firstIndex(where: { $0.start <= t && t <= $0.end }) {
+                protectedSegments[p].anchorIndices.append(idx)
+                absorbedAnchorIndices.insert(idx)
+            }
+        }
+
         // Generate desired segment for each selected anchor in chronological order
         struct AnchorContext {
             let anchorIndex: Int
@@ -404,7 +487,7 @@ public enum VideoHighlightSelector {
         }
 
         var contexts: [AnchorContext] = []
-        for idx in selectedFrameIndices {
+        for idx in selectedFrameIndices where !absorbedAnchorIndices.contains(idx) {
             let cand = candidateMap[idx]!
             let t = cand.timeSeconds
             let (shotStart, shotEnd) = findShotInterval(for: t)
@@ -462,17 +545,16 @@ public enum VideoHighlightSelector {
         }
 
         // Disjoint candidate segments from contexts
-        struct TempSegment {
-            var start: Double
-            var end: Double
-            var anchorIndices: [Int]
-        }
-
         var unmergedSegments: [TempSegment] = []
         for ctx in contexts {
             let (shotStart, shotEnd) = findShotInterval(for: ctx.anchorTime)
-            let clampedStart = max(ctx.start, shotStart)
-            let clampedEnd = min(ctx.end, shotEnd)
+            var clampedStart = max(ctx.start, shotStart)
+            var clampedEnd = min(ctx.end, shotEnd)
+            // Ordinary context never overlaps protected context.
+            for p in protectedSegments {
+                if p.end < ctx.anchorTime { clampedStart = max(clampedStart, p.end) }
+                if p.start > ctx.anchorTime { clampedEnd = min(clampedEnd, p.start) }
+            }
             unmergedSegments.append(TempSegment(start: clampedStart, end: clampedEnd, anchorIndices: [ctx.anchorIndex]))
         }
 
@@ -508,7 +590,9 @@ public enum VideoHighlightSelector {
 
         var activeMergedIndices = Set<Int>()
 
-        var remainingBudget = configuration.totalDurationBudgetSeconds
+        // Protected segments are always exported; ordinary segments use whatever budget they leave.
+        let protectedDuration = protectedSegments.reduce(0.0) { $0 + ($1.end - $1.start) }
+        var remainingBudget = configuration.totalDurationBudgetSeconds - protectedDuration
         // If initial budget is > 0, allocate to segments
         if remainingBudget > 0 {
             for anchor in selectionOrderIndices {
@@ -562,6 +646,14 @@ public enum VideoHighlightSelector {
                 ))
             }
         }
+        for seg in protectedSegments {
+            finalSegments.append(VideoHighlightSegment(
+                startSeconds: seg.start,
+                endSeconds: seg.end,
+                anchorIndices: seg.anchorIndices,
+                protectedActionIndices: seg.protectedActionIndices
+            ))
+        }
         finalSegments.sort { $0.startSeconds < $1.startSeconds }
 
         // Derive omittedSegmentFrameIndices as selectionOrderIndices minus Set(all final segment anchorIndices)
@@ -576,7 +668,8 @@ public enum VideoHighlightSelector {
             rejectionReasonsByIndex: rejectionReasons,
             omittedSegmentFrameIndices: omittedFrameIndices,
             configurationErrors: [],
-            usedImportanceScores: allHaveImportance
+            usedImportanceScores: allHaveImportance,
+            invalidProtectedActionIndices: invalidProtectedActionIndices
         )
     }
 }

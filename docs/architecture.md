@@ -48,7 +48,7 @@ Swift는 `struct`/`enum`, Kotlin은 `data class`/`enum class`/`class`다.
 
 | 타입 | 멤버 | 의미 |
 | --- | --- | --- |
-| `HanAIVersion` | `product = "0.4.0"`, `golfModel` | 제품 버전, 현재 골프 모델 문자열 |
+| `HanAIVersion` | `product = "0.5.0"`, `golfModel` | 제품 버전, 현재 골프 모델 문자열 |
 | `GolfModelVersion` | `v0_1_0 … v0_7_0`, `current = v0_7_0` | 모델 계보와 롤백 지점 |
 | | `title`, `releaseDate`, `featureSummary` | UI 표시용 문자열(한국어) |
 | | `supportsRealtimeVisualAssist` | 0.2.0+ |
@@ -182,6 +182,26 @@ Swift는 `struct`/`enum`, Kotlin은 `data class`/`enum class`/`class`다.
 실제 적용 여부는 `usedImportanceScores`다. 일부 결측 때문에 품질만 쓴 결과를 중요도 랭킹으로 표시하면 안 된다.
 선택 프레임과 반환 구간은 별도다. 예산 때문에 구간이 빠진 중심 프레임은 `omittedSegmentFrameIndices`에 남는다.
 구간은 영상 범위·선택적 컷 경계 안에서 겹침을 줄여 반환하지만, 의미 있는 사건의 시작·끝을 이해했다고 보장하지 않는다.
+
+#### 보호 동작 창 (0.5.0, 선택형)
+
+`select(…, protectedActions:)`에 adapter가 판단한 동작 시각 `VideoProtectedAction(timeSeconds, isLoud, isSharpTransient)`를
+넘기면 그 문맥을 통째로 보존한다. 기본값 `[]`이면 0.4.0과 결과가 같다.
+
+| 상수 (`VideoHighlightSelector`) | 값 | 의미 |
+| --- | --- | --- |
+| `protectedLeadSeconds` | 2.5 | 동작 시각 앞 준비 문맥 |
+| `protectedConfirmedFollowSeconds` | 3.5 | `isLoud && isSharpTransient`일 때만 쓰는 짧은 뒤 문맥 |
+| `protectedUncertainFollowSeconds` | 6.0 | 그 밖의 경우. 약하거나 클릭이 아닌 소리 뒤에 무음 실제 스트로크가 올 수 있음 |
+| `protectedMergeGapSeconds` | 2.0 | 같은 컷 구간에서 이 간격 이하의 창은 틈을 채워 병합 |
+| `protectedMaxMergedDurationSeconds` | 18 | 병합 상한. 넘으면 이전 창 끝에서 겹침 없이 이어 새 구간 시작 |
+
+- 창은 영상·컷 경계 안으로 자르고 컷을 넘어 병합하지 않는다. 범위 밖·비유한 시각은 `invalidProtectedActionIndices`로 반환한다.
+- 보호 구간은 `frameCount`·근접 중복·`totalDurationBudgetSeconds`로 제외하거나 줄이지 않는다. 그래서 전체 길이가 예산을 넘을 수 있고,
+  일반 구간은 남은 예산만 쓴다. 일반 구간은 보호 구간과 겹치지 않게 잘린다.
+- 보호 구간 안의 선택 프레임은 그 구간의 `anchorIndices`로 내보내고, `protectedActionIndices`는 보호 동작의 입력 위치다.
+  앱은 이 구간을 길이·음악 맞춤 등 편집 단계에서 줄이면 안 된다.
+- 프레임 선택(`selectedFrameIndices`)은 바뀌지 않는다. 학습된 검출 정확도 향상이 아니라 근거 기반 편집 보존 정책이다.
 
 ### 3.10 OS·기기와 특징 추출기 경계
 

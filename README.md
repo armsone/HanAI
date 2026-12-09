@@ -5,7 +5,7 @@
 
 제품의 공식 명칭은 **한양**이다. 기존 앱과 패키지 호환을 위한 기술 식별자만 `HanAI`를 유지한다.
 
-- 제품 버전: `0.4.0`
+- 제품 버전: `0.5.0`
 - 골프 판정 모델 계보(AiShot): `0.7.0` (`GolfModelVersion.current`)
 - 첫 기능: **AiShot** — 골프 스윙 자동 촬영(충격음 + 화면 움직임 + 자세 결합)과 무음 퍼팅 안전망
 
@@ -61,7 +61,7 @@ Swift 테스트는 `#filePath` 기준 상대 경로로 같은 폴더를 읽는�
 | 버전 | `HanAIVersion`, `GolfModelVersion` | 제품 버전, 모델 계보·기능 플래그·롤백 지점 |
 | 이미지 | `ImageSimilaritySelector` | 앱이 추출한 익명 특징 거리와 선명도로 근접 중복 사진의 대표 프레임 선택 |
 | 이미지 | `ImageDiversitySelector` | 품질 순서로 엄격한 근접 중복 묶음을 만들고, 서로 다른 묶음의 대표 사진부터 지정 장수 선택 |
-| 영상 | `VideoHighlightSelector` | 기존 중요도와 품질을 받아 시간 간격·국소 중복·총 길이를 고려해 프레임과 구간 재선택 |
+| 영상 | `VideoHighlightSelector` | 기존 중요도와 품질을 받아 시간 간격·국소 중복·총 길이를 고려해 프레임과 구간 재선택. 0.5.0부터 선택형 `VideoProtectedAction`으로 약한·두 번째 동작 문맥을 예산·중복 억제와 무관하게 보존 |
 | 오디오 | `AudioImpactMetrics`, `AudioImpactClassifier.detectImpact` | 실시간 충격음 판정(준비 음성 억제 포함) |
 | 화면 움직임 | `GolfSwingMotionAnalyzer` | 정지 → 백스윙 → 다운스윙 상태기계, 전역 변화 기록 |
 | 자세 스윙 | `GolfSwingPoseAnalyzer` | 정지 → 손 이동 → 빠른 복귀 → 임팩트 창 |
@@ -85,6 +85,7 @@ Swift와 Kotlin에서 같은 수치 계약을 사용한다. 기존 사진 선택
 공개 기술 조사와 적용 한계: [사진 연구](docs/research/photo-selection-2026-10-17.md), [영상 연구](docs/research/video-selection-2026-10-17.md).
 로컬 미디어 실행 경로와 준비 방법: [미디어 선택 도구](tools/hanai-media-selector/README.md).
 모델 설치·사진 선택·한국어 설명 기반 영상 선택: [한양 0.4.0 사용 안내](docs/media-selection-upgrade.md).
+0.5.0 보호 동작 창(골프 샷 누락 교훈 이관, 기본 동작 불변): [이관 기록](docs/research/protected-action-windows-2026-11-10.md).
 [기존 자료 실제 비교](docs/research/media-evaluation-2026-10-17.md): 새 질의 순위 개선과 기존 퍼팅 전용 최종 엔진의 성능을 구분한다.
 코드 추가·빌드, 실제 자료의 개선, 개별 앱 반영과 공개 상태를 구분한다. [같은 사진의 네이티브 비교](docs/research/native-parity-2026-10-17.md)에 수치와 한계를 기록했다. 기존 전용 영상 순위는 새 모델로 교체하지 않는다.
 

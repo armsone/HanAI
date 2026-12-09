@@ -1,0 +1,199 @@
+{
+  "schemaVersion": 1,
+  "hanAIProductVersion": "0.5.0",
+  "kind": "video-protected-actions",
+  "description": "Synthetic relative-second events only. Protected action windows keep weak, quiet or same-source second actions whole; not a detection accuracy claim.",
+  "cases": [
+    {
+      "id": "legacy-default-drops-same-source-second-action",
+      "description": "Without protected actions the near-duplicate rule keeps only the stronger of two similar actions (legacy behavior).",
+      "durationSeconds": 60,
+      "frameCount": 4,
+      "similarityThreshold": 0.1,
+      "totalDurationBudgetSeconds": 30,
+      "candidates": [
+        { "index": 0, "timeSeconds": 10, "qualityScore": 0.9 },
+        { "index": 1, "timeSeconds": 25, "qualityScore": 0.6 }
+      ],
+      "distances": [{ "firstIndex": 0, "secondIndex": 1, "distance": 0.05 }],
+      "shotBoundarySeconds": [],
+      "protectedActions": [],
+      "expect": {
+        "selectedFrameIndices": [0],
+        "segments": [{ "start": 9, "end": 12, "anchors": [0], "protected": [] }],
+        "omittedSegmentFrameIndices": [],
+        "invalidProtectedActionIndices": []
+      }
+    },
+    {
+      "id": "protected-same-source-second-quiet-action-kept",
+      "description": "Loud sharp first action gets lead 2.5 / follow 3.5; quiet second action gets follow 6.0 even though its frame lost the near-duplicate check.",
+      "durationSeconds": 60,
+      "frameCount": 4,
+      "similarityThreshold": 0.1,
+      "totalDurationBudgetSeconds": 30,
+      "candidates": [
+        { "index": 0, "timeSeconds": 10, "qualityScore": 0.9 },
+        { "index": 1, "timeSeconds": 25, "qualityScore": 0.6 }
+      ],
+      "distances": [{ "firstIndex": 0, "secondIndex": 1, "distance": 0.05 }],
+      "shotBoundarySeconds": [],
+      "protectedActions": [
+        { "timeSeconds": 10, "isLoud": true, "isSharpTransient": true },
+        { "timeSeconds": 25, "isLoud": false, "isSharpTransient": false }
+      ],
+      "expect": {
+        "selectedFrameIndices": [0],
+        "segments": [
+          { "start": 7.5, "end": 13.5, "anchors": [0], "protected": [0] },
+          { "start": 22.5, "end": 31, "anchors": [], "protected": [1] }
+        ],
+        "omittedSegmentFrameIndices": [],
+        "invalidProtectedActionIndices": []
+      }
+    },
+    {
+      "id": "loud-or-sharp-alone-uses-long-follow",
+      "description": "Loud non-click sound or a quiet sharp tick may precede a silent real stroke, so both use follow 6.0.",
+      "durationSeconds": 40,
+      "frameCount": 0,
+      "similarityThreshold": 0.1,
+      "totalDurationBudgetSeconds": 30,
+      "candidates": [],
+      "distances": [],
+      "shotBoundarySeconds": [],
+      "protectedActions": [
+        { "timeSeconds": 10, "isLoud": true, "isSharpTransient": false },
+        { "timeSeconds": 30, "isLoud": false, "isSharpTransient": true }
+      ],
+      "expect": {
+        "selectedFrameIndices": [],
+        "segments": [
+          { "start": 7.5, "end": 16, "anchors": [], "protected": [0] },
+          { "start": 27.5, "end": 36, "anchors": [], "protected": [1] }
+        ],
+        "omittedSegmentFrameIndices": [],
+        "invalidProtectedActionIndices": []
+      }
+    },
+    {
+      "id": "gap-fill-merge-and-cap-split",
+      "description": "Windows within 2.0 s merge up to 18 s; the next window continues after the cap without overlap.",
+      "durationSeconds": 60,
+      "frameCount": 0,
+      "similarityThreshold": 0.1,
+      "totalDurationBudgetSeconds": 30,
+      "candidates": [],
+      "distances": [],
+      "shotBoundarySeconds": [],
+      "protectedActions": [
+        { "timeSeconds": 10, "isLoud": true, "isSharpTransient": true },
+        { "timeSeconds": 17, "isLoud": false, "isSharpTransient": false },
+        { "timeSeconds": 24, "isLoud": false, "isSharpTransient": false },
+        { "timeSeconds": 45, "isLoud": true, "isSharpTransient": true }
+      ],
+      "expect": {
+        "selectedFrameIndices": [],
+        "segments": [
+          { "start": 7.5, "end": 23, "anchors": [], "protected": [0, 1] },
+          { "start": 23, "end": 30, "anchors": [], "protected": [2] },
+          { "start": 42.5, "end": 48.5, "anchors": [], "protected": [3] }
+        ],
+        "omittedSegmentFrameIndices": [],
+        "invalidProtectedActionIndices": []
+      }
+    },
+    {
+      "id": "budget-never-trims-protected-context",
+      "description": "Protected context longer than the budget is kept whole; the ordinary anchor that no longer fits is reported as omitted.",
+      "durationSeconds": 60,
+      "frameCount": 2,
+      "similarityThreshold": 0.1,
+      "totalDurationBudgetSeconds": 4,
+      "candidates": [
+        { "index": 0, "timeSeconds": 10, "qualityScore": 0.5 },
+        { "index": 1, "timeSeconds": 40, "qualityScore": 0.9 }
+      ],
+      "distances": [],
+      "shotBoundarySeconds": [],
+      "protectedActions": [
+        { "timeSeconds": 10, "isLoud": false, "isSharpTransient": false }
+      ],
+      "expect": {
+        "selectedFrameIndices": [0, 1],
+        "segments": [{ "start": 7.5, "end": 16, "anchors": [0], "protected": [0] }],
+        "omittedSegmentFrameIndices": [1],
+        "invalidProtectedActionIndices": []
+      }
+    },
+    {
+      "id": "ordinary-context-stops-at-protected-window",
+      "description": "Ordinary pre/post roll is trimmed so it never overlaps protected context.",
+      "durationSeconds": 60,
+      "frameCount": 1,
+      "similarityThreshold": 0.1,
+      "totalDurationBudgetSeconds": 30,
+      "candidates": [{ "index": 0, "timeSeconds": 18.5, "qualityScore": 0.8 }],
+      "distances": [],
+      "shotBoundarySeconds": [],
+      "protectedActions": [
+        { "timeSeconds": 22, "isLoud": false, "isSharpTransient": false }
+      ],
+      "expect": {
+        "selectedFrameIndices": [0],
+        "segments": [
+          { "start": 17.5, "end": 19.5, "anchors": [0], "protected": [] },
+          { "start": 19.5, "end": 28, "anchors": [], "protected": [0] }
+        ],
+        "omittedSegmentFrameIndices": [],
+        "invalidProtectedActionIndices": []
+      }
+    },
+    {
+      "id": "shot-boundary-clamps-and-separates-windows",
+      "description": "Protected windows stay inside their cut interval and are not merged across a cut; output follows time order.",
+      "durationSeconds": 30,
+      "frameCount": 0,
+      "similarityThreshold": 0.1,
+      "totalDurationBudgetSeconds": 30,
+      "candidates": [],
+      "distances": [],
+      "shotBoundarySeconds": [12],
+      "protectedActions": [
+        { "timeSeconds": 13, "isLoud": false, "isSharpTransient": false },
+        { "timeSeconds": 11, "isLoud": true, "isSharpTransient": true }
+      ],
+      "expect": {
+        "selectedFrameIndices": [],
+        "segments": [
+          { "start": 8.5, "end": 12, "anchors": [], "protected": [1] },
+          { "start": 12, "end": 19, "anchors": [], "protected": [0] }
+        ],
+        "omittedSegmentFrameIndices": [],
+        "invalidProtectedActionIndices": []
+      }
+    },
+    {
+      "id": "out-of-range-protected-actions-reported",
+      "description": "Protected action times outside the video are reported, not silently dropped.",
+      "durationSeconds": 20,
+      "frameCount": 0,
+      "similarityThreshold": 0.1,
+      "totalDurationBudgetSeconds": 30,
+      "candidates": [],
+      "distances": [],
+      "shotBoundarySeconds": [],
+      "protectedActions": [
+        { "timeSeconds": -1, "isLoud": true, "isSharpTransient": true },
+        { "timeSeconds": 5, "isLoud": true, "isSharpTransient": true },
+        { "timeSeconds": 25, "isLoud": false, "isSharpTransient": false }
+      ],
+      "expect": {
+        "selectedFrameIndices": [],
+        "segments": [{ "start": 2.5, "end": 8.5, "anchors": [], "protected": [1] }],
+        "omittedSegmentFrameIndices": [],
+        "invalidProtectedActionIndices": [0, 2]
+      }
+    }
+  ]
+}

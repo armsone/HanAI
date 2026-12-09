@@ -47,6 +47,17 @@ data class VideoFrameCandidate(
 )
 
 /**
+ * Anonymous numeric evidence of one action (for example a golf stroke) whose context must be kept whole.
+ * [isLoud]/[isSharpTransient] come from the adapter's own audio evidence; quiet or non-click sound may
+ * precede a silent real stroke, so only loud AND sharp evidence gets the shorter follow window.
+ */
+data class VideoProtectedAction(
+    val timeSeconds: Double,
+    val isLoud: Boolean,
+    val isSharpTransient: Boolean
+)
+
+/**
  * Deterministic configuration parameters for highlight frame and segment selection.
  */
 data class VideoHighlightConfiguration(
@@ -69,7 +80,9 @@ data class VideoHighlightConfiguration(
 data class VideoHighlightSegment(
     val startSeconds: Double,
     val endSeconds: Double,
-    val anchorIndices: List<Int>
+    val anchorIndices: List<Int>,
+    /** Input positions of protected actions kept whole by this segment; empty for ordinary segments. */
+    val protectedActionIndices: List<Int> = emptyList()
 )
 
 /**
@@ -83,13 +96,21 @@ data class VideoHighlightResult(
     val rejectionReasonsByIndex: Map<Int, VideoFrameRejectionReason>,
     val omittedSegmentFrameIndices: List<Int>,
     val configurationErrors: List<VideoHighlightConfigurationError>,
-    val usedImportanceScores: Boolean = false
+    val usedImportanceScores: Boolean = false,
+    /** Input positions of protected actions ignored because their time was non-finite or outside the video. */
+    val invalidProtectedActionIndices: List<Int> = emptyList()
 )
 
 /**
  * Deterministic, framework-free video highlight selector.
  */
 object VideoHighlightSelector {
+    /** Protected action window constants. Evidence-based editing policy, not a detection accuracy guarantee. */
+    const val protectedLeadSeconds: Double = 2.5
+    const val protectedConfirmedFollowSeconds: Double = 3.5
+    const val protectedUncertainFollowSeconds: Double = 6.0
+    const val protectedMergeGapSeconds: Double = 2.0
+    const val protectedMaxMergedDurationSeconds: Double = 18.0
 
     private data class PairKey(val lower: Int, val higher: Int) {
         companion object {
@@ -103,7 +124,8 @@ object VideoHighlightSelector {
         distances: List<ImagePairDistance>,
         durationSeconds: Double,
         configuration: VideoHighlightConfiguration,
-        shotBoundarySeconds: List<Double> = emptyList()
+        shotBoundarySeconds: List<Double> = emptyList(),
+        protectedActions: List<VideoProtectedAction> = emptyList()
     ): VideoHighlightResult {
         // Step 1: Validate configuration and duration.
         val configErrors = mutableListOf<VideoHighlightConfigurationError>()
@@ -322,6 +344,62 @@ object VideoHighlightSelector {
             return Pair(shotStart, shotEnd)
         }
 
+        data class TempSegment(
+            var start: Double,
+            var end: Double,
+            val anchorIndices: MutableList<Int>,
+            val protectedActionIndices: MutableList<Int> = mutableListOf()
+        )
+
+        // Protected action windows are kept whole: outside frameCount, near-duplicate and budget trimming.
+        data class ProtectedWindow(val index: Int, val time: Double, val start: Double, val end: Double)
+
+        val invalidProtectedActionIndices = mutableListOf<Int>()
+        val protectedWindows = mutableListOf<ProtectedWindow>()
+        for ((i, action) in protectedActions.withIndex()) {
+            val t = action.timeSeconds
+            if (!t.isFinite() || t < 0.0 || t > durationSeconds) {
+                invalidProtectedActionIndices.add(i)
+                continue
+            }
+            val (shotStart, shotEnd) = findShotInterval(t)
+            val follow = if (action.isLoud && action.isSharpTransient) {
+                protectedConfirmedFollowSeconds
+            } else {
+                protectedUncertainFollowSeconds
+            }
+            protectedWindows.add(ProtectedWindow(i, t, max(shotStart, t - protectedLeadSeconds), min(shotEnd, t + follow)))
+        }
+        protectedWindows.sortWith(compareBy<ProtectedWindow>({ it.time }, { it.index }))
+
+        val protectedSegments = mutableListOf<TempSegment>()
+        for (w in protectedWindows) {
+            val last = protectedSegments.lastOrNull()
+            if (last != null &&
+                findShotInterval(last.start) == findShotInterval(w.time) &&
+                w.start <= last.end + protectedMergeGapSeconds &&
+                max(last.end, w.end) - last.start <= protectedMaxMergedDurationSeconds
+            ) {
+                last.end = max(last.end, w.end)
+                last.protectedActionIndices.add(w.index)
+            } else {
+                // Merge cap reached: continue right after the previous window instead of overlapping it.
+                val start = max(w.start, last?.end ?: w.start)
+                protectedSegments.add(TempSegment(start = start, end = w.end, anchorIndices = mutableListOf(), protectedActionIndices = mutableListOf(w.index)))
+            }
+        }
+
+        // Selected anchors inside a protected segment are exported by it rather than by their own context.
+        val absorbedAnchorIndices = mutableSetOf<Int>()
+        for (idx in selectedFrameIndices) {
+            val t = candidateMap.getValue(idx).timeSeconds
+            val p = protectedSegments.firstOrNull { it.start <= t && t <= it.end }
+            if (p != null) {
+                p.anchorIndices.add(idx)
+                absorbedAnchorIndices.add(idx)
+            }
+        }
+
         data class AnchorContext(
             val anchorIndex: Int,
             val anchorTime: Double,
@@ -331,6 +409,7 @@ object VideoHighlightSelector {
 
         val contexts = mutableListOf<AnchorContext>()
         for (idx in selectedFrameIndices) {
+            if (idx in absorbedAnchorIndices) continue
             val cand = candidateMap.getValue(idx)
             val t = cand.timeSeconds
             val (shotStart, shotEnd) = findShotInterval(t)
@@ -384,17 +463,16 @@ object VideoHighlightSelector {
             }
         }
 
-        data class TempSegment(
-            var start: Double,
-            var end: Double,
-            val anchorIndices: MutableList<Int>
-        )
-
         val unmergedSegments = mutableListOf<TempSegment>()
         for (ctx in contexts) {
             val (shotStart, shotEnd) = findShotInterval(ctx.anchorTime)
-            val clampedStart = max(ctx.start, shotStart)
-            val clampedEnd = min(ctx.end, shotEnd)
+            var clampedStart = max(ctx.start, shotStart)
+            var clampedEnd = min(ctx.end, shotEnd)
+            // Ordinary context never overlaps protected context.
+            for (p in protectedSegments) {
+                if (p.end < ctx.anchorTime) clampedStart = max(clampedStart, p.end)
+                if (p.start > ctx.anchorTime) clampedEnd = min(clampedEnd, p.start)
+            }
             unmergedSegments.add(TempSegment(start = clampedStart, end = clampedEnd, anchorIndices = mutableListOf(ctx.anchorIndex)))
         }
 
@@ -428,7 +506,9 @@ object VideoHighlightSelector {
 
         val activeMergedIndices = mutableSetOf<Int>()
 
-        var remainingBudget = configuration.totalDurationBudgetSeconds
+        // Protected segments are always exported; ordinary segments use whatever budget they leave.
+        val protectedDuration = protectedSegments.fold(0.0) { acc, seg -> acc + (seg.end - seg.start) }
+        var remainingBudget = configuration.totalDurationBudgetSeconds - protectedDuration
         if (remainingBudget > 0.0) {
             for (anchor in selectionOrderIndices) {
                 val segIdx = anchorToMergedIndex[anchor] ?: continue
@@ -476,6 +556,14 @@ object VideoHighlightSelector {
                 ))
             }
         }
+        for (seg in protectedSegments) {
+            finalSegments.add(VideoHighlightSegment(
+                startSeconds = seg.start,
+                endSeconds = seg.end,
+                anchorIndices = seg.anchorIndices,
+                protectedActionIndices = seg.protectedActionIndices
+            ))
+        }
         finalSegments.sortBy { it.startSeconds }
 
         // Derive omittedSegmentFrameIndices as selectionOrderIndices minus Set(all final segment anchorIndices)
@@ -490,7 +578,8 @@ object VideoHighlightSelector {
             rejectionReasonsByIndex = rejectionReasons,
             omittedSegmentFrameIndices = omittedFrameIndices,
             configurationErrors = emptyList(),
-            usedImportanceScores = allHaveImportance
+            usedImportanceScores = allHaveImportance,
+            invalidProtectedActionIndices = invalidProtectedActionIndices
         )
     }
 }
